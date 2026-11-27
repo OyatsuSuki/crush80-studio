@@ -160,6 +160,10 @@ pub fn center_own_main_window() -> bool {
     }
 }
 
+pub fn spawn_wake_listener(_tray: std::sync::Arc<crate::tray::TrayState>, _ctx: eframe::egui::Context) {
+    // Windows single-instance wake is handled directly by `restore_existing_window()` via FindWindowW.
+}
+
 /// Restores and focuses an existing "Crush 80 Studio" window if present.
 fn restore_existing_window() {
     unsafe {

@@ -213,6 +213,7 @@ impl Crush80App {
         let s = tr(lang);
         tray.update_menu_labels(s.tray_show, s.tray_quit);
         spawn_tray(tray.clone());
+        win_sys::spawn_wake_listener(tray.clone(), cc.egui_ctx.clone());
 
         let worker = HidWorkerHandle::spawn(
             hid.clone(),

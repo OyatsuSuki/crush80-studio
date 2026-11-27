@@ -60,23 +60,90 @@ pub fn hsv_to_color32(hue: u8, sat: u8) -> Color32 {
 
 pub fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let windir = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let fonts_dir = windir.join("Fonts");
 
-    if let Ok(bytes) = std::fs::read(fonts_dir.join("msyh.ttc")) {
-        fonts.font_data.insert("zh".into(), FontData::from_owned(bytes));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "zh".into());
-        fonts.families.entry(FontFamily::Monospace).or_default().push("zh".into());
-    }
-    for jp in ["YuGothM.ttc", "meiryo.ttc"] {
-        if let Ok(bytes) = std::fs::read(fonts_dir.join(jp)) {
-            fonts.font_data.insert("ja".into(), FontData::from_owned(bytes));
-            fonts.families.entry(FontFamily::Proportional).or_default().push("ja".into());
-            break;
+    #[cfg(windows)]
+    {
+        let windir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let fonts_dir = windir.join("Fonts");
+
+        if let Ok(bytes) = std::fs::read(fonts_dir.join("msyh.ttc")) {
+            fonts.font_data.insert("zh".into(), FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "zh".into());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push("zh".into());
+        }
+        for jp in ["YuGothM.ttc", "meiryo.ttc"] {
+            if let Ok(bytes) = std::fs::read(fonts_dir.join(jp)) {
+                fonts.font_data.insert("ja".into(), FontData::from_owned(bytes));
+                fonts
+                    .families
+                    .entry(FontFamily::Proportional)
+                    .or_default()
+                    .push("ja".into());
+                break;
+            }
         }
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut loaded = false;
+        let candidates = [
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        ];
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts.font_data.insert("cjk".into(), FontData::from_owned(bytes));
+                fonts
+                    .families
+                    .entry(FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "cjk".into());
+                fonts
+                    .families
+                    .entry(FontFamily::Monospace)
+                    .or_default()
+                    .push("cjk".into());
+                loaded = true;
+                break;
+            }
+        }
+        if !loaded {
+            if let Ok(out) = std::process::Command::new("fc-match")
+                .args(["-f", "%{file}", ":lang=zh"])
+                .output()
+            {
+                let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+                if let Ok(bytes) = std::fs::read(&p) {
+                    fonts.font_data.insert("cjk".into(), FontData::from_owned(bytes));
+                    fonts
+                        .families
+                        .entry(FontFamily::Proportional)
+                        .or_default()
+                        .insert(0, "cjk".into());
+                    fonts
+                        .families
+                        .entry(FontFamily::Monospace)
+                        .or_default()
+                        .push("cjk".into());
+                }
+            }
+        }
+    }
+
     ctx.set_fonts(fonts);
 }
 

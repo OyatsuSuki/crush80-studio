@@ -95,12 +95,32 @@ pub fn resolve_data_dir_with(exe_dir: Option<&Path>, appdata: Option<&Path>) -> 
         .unwrap_or_else(|| PathBuf::from("data"))
 }
 
+pub fn resolve_linux_config_root(
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_config_home.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(xdg.to_path_buf());
+    }
+    home.filter(|p| !p.as_os_str().is_empty())
+        .map(|h| h.join(".config"))
+}
+
 pub fn resolve_data_dir() -> PathBuf {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-    resolve_data_dir_with(exe_dir.as_deref(), appdata.as_deref())
+    #[cfg(windows)]
+    let config_root = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let config_root = resolve_linux_config_root(
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    );
+    resolve_data_dir_with(exe_dir.as_deref(), config_root.as_deref())
 }
 
 #[cfg(test)]
@@ -182,5 +202,18 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_resolve_linux_config_root_prefers_xdg_then_home_config() {
+        assert_eq!(
+            resolve_linux_config_root(Some(Path::new("/tmp/xdg")), Some(Path::new("/home/u"))),
+            Some(PathBuf::from("/tmp/xdg"))
+        );
+        assert_eq!(
+            resolve_linux_config_root(None, Some(Path::new("/home/u"))),
+            Some(PathBuf::from("/home/u/.config"))
+        );
+        assert_eq!(resolve_linux_config_root(None, None), None);
     }
 }
