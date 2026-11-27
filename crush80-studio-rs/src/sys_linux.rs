@@ -313,7 +313,6 @@ pub fn save_file_dialog(
     None
 }
 
-#[allow(dead_code)]
 pub fn notify_warning(title: &str, message: &str) {
     if Command::new("kdialog")
         .args(["--title", title, "--sorry", message])

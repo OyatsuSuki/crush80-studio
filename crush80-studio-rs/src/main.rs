@@ -210,6 +210,7 @@ impl Crush80App {
         spawn_watcher(hid.clone(), autoswitch.clone(), profiles_dir.clone());
 
         let tray = TrayState::new(hid.clone());
+        tray.set_egui_ctx(cc.egui_ctx.clone());
         let s = tr(lang);
         tray.update_menu_labels(s.tray_show, s.tray_quit);
         spawn_tray(tray.clone());
@@ -684,11 +685,22 @@ impl Crush80App {
 
 impl eframe::App for Crush80App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Capture native HWND, handle --minimized startup, and handle System Tray restore
+        // 1. Capture native HWND, handle --minimized startup, and handle System Tray restore/quit
         self.tray.capture_main_hwnd();
+        if self.tray.take_quit_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.hid.is_ota_busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         if self.start_minimized_pending {
             self.start_minimized_pending = false;
+            self.tray.hide_main_window();
+            #[cfg(windows)]
             tray::hide_main_window();
+            #[cfg(target_os = "linux")]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         if self.tray.show_requested.swap(false, Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -850,8 +862,14 @@ impl eframe::App for Crush80App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if titlebar_win_btn(ui, 2) {
                             self.macro_recording = false;
-                            self.tray.hide_main_window();
-                            self.set_toast(s.minimized_tray, false);
+                            if self.tray.is_available() {
+                                self.tray.hide_main_window();
+                                #[cfg(target_os = "linux")]
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                self.set_toast(s.minimized_tray, false);
+                            } else if !self.hid.is_ota_busy() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
                         }
                         if titlebar_win_btn(ui, 1) {
                             let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));

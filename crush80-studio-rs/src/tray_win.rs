@@ -59,6 +59,16 @@ impl TrayState {
         }
     }
 
+    pub fn set_egui_ctx(&self, _ctx: eframe::egui::Context) {}
+
+    pub fn is_available(&self) -> bool {
+        true
+    }
+
+    pub fn take_quit_requested(&self) -> bool {
+        false
+    }
+
     pub fn hide_main_window(&self) {
         self.capture_main_hwnd();
         let mh = self.main_hwnd.load(Ordering::Relaxed);
