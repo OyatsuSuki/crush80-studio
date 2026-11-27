@@ -8,6 +8,24 @@ use ksni::{Icon, MenuItem, OfflineReason, ToolTip};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// On Linux, `winit 0.30` only implements programmatic `set_visible(false)` / `focus_window()` on X11;
+/// on native Wayland those calls are no-ops, so hide-to-tray is only enabled on X11 / XWayland.
+pub(crate) fn supports_hide_to_tray_env(
+    session_type: Option<&str>,
+    winit_backend: Option<&str>,
+) -> bool {
+    if winit_backend.is_some_and(|b| b.eq_ignore_ascii_case("x11")) {
+        return true;
+    }
+    !session_type.is_some_and(|s| s.eq_ignore_ascii_case("wayland"))
+}
+
+pub(crate) fn supports_hide_to_tray() -> bool {
+    let session = std::env::var("XDG_SESSION_TYPE").ok();
+    let backend = std::env::var("WINIT_UNIX_BACKEND").ok();
+    supports_hide_to_tray_env(session.as_deref(), backend.as_deref())
+}
+
 pub(crate) fn rgba_to_argb32(rgba: &[u8]) -> Vec<u8> {
     let mut argb = Vec::with_capacity(rgba.len());
     for px in rgba.as_chunks::<4>().0 {
@@ -158,6 +176,10 @@ impl TrayState {
         self.tray_available.load(Ordering::Acquire)
     }
 
+    pub fn can_hide_to_tray(&self) -> bool {
+        self.is_available() && supports_hide_to_tray()
+    }
+
     pub fn take_quit_requested(&self) -> bool {
         self.quit_requested.swap(false, Ordering::SeqCst)
     }
@@ -231,5 +253,12 @@ mod tests {
 
         let icon = rgba_to_argb32(include_bytes!("../assets/icon_64.rgba"));
         assert_eq!(icon.len(), 64 * 64 * 4);
+    }
+
+    #[test]
+    fn test_supports_hide_to_tray_env_disables_wayland_allows_x11() {
+        assert!(!supports_hide_to_tray_env(Some("wayland"), None));
+        assert!(supports_hide_to_tray_env(Some("wayland"), Some("x11")));
+        assert!(supports_hide_to_tray_env(Some("x11"), None));
     }
 }

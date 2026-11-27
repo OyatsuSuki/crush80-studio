@@ -124,7 +124,10 @@ pub struct Crush80App {
     pub macro_record_delays: bool,
     pub macro_last_event_time: Option<Instant>,
     pub macro_prev_special: [bool; win_sys::SPECIAL_KEY_COUNT],
+    #[cfg_attr(windows, allow(dead_code))]
     pub macro_prev_mods: [bool; 4],
+    #[cfg_attr(windows, allow(dead_code))]
+    pub macro_pressed_keys: HashSet<u8>,
     pub macro_text_input: String,
     pub macro_delay_input: u16,
     // Profiles
@@ -140,6 +143,7 @@ pub struct Crush80App {
     pub tester_chatter_keys: HashSet<u8>,
     pub tester_stats: HashMap<u8, TesterKeyStats>,
     pub tester_prev_special: [bool; win_sys::SPECIAL_KEY_COUNT],
+    #[cfg_attr(windows, allow(dead_code))]
     pub tester_prev_mods: [bool; 4],
     pub tester_threshold_ms: u64,
     pub tester_total: u64,
@@ -270,6 +274,7 @@ impl Crush80App {
             macro_last_event_time: None,
             macro_prev_special: [false; win_sys::SPECIAL_KEY_COUNT],
             macro_prev_mods: [false; 4],
+            macro_pressed_keys: HashSet::new(),
             macro_text_input: String::new(),
             macro_delay_input: 50,
             profiles_dir,
@@ -525,6 +530,12 @@ impl Crush80App {
         }
     }
 
+    pub fn stop_macro_recording(&mut self) {
+        self.macro_recording = false;
+        self.macro_prev_mods = [false; 4];
+        self.macro_pressed_keys.clear();
+    }
+
     pub fn push_recorded_macro_key(&mut self, hid: u8, pressed: bool, now: Instant) {
         let slot = &mut self.macro_slots[self.active_macro_slot];
         if self.macro_record_delays {
@@ -614,13 +625,17 @@ impl Crush80App {
                     rgb,
                     hw,
                     bt_info,
+                    permission_denied,
                 } => {
                     let was_connected = self.status.connected;
                     let old_pid = self.status.pid;
                     self.status.connected = connected;
                     self.status.pid = pid;
-                    if connected {
-                        self.status.permission_denied = false;
+                    self.status.permission_denied = permission_denied;
+                    if permission_denied {
+                        self.hw.battery = None;
+                        self.set_toast(s.hidraw_perm_hint, true);
+                    } else if connected {
                         if pid == PID_BLUETOOTH {
                             self.status.firmware_crc = None;
                             self.status.firmware_name = s.bt_readonly_hint.into();
@@ -695,7 +710,7 @@ impl eframe::App for Crush80App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 1. Capture native HWND, handle --minimized startup, and handle System Tray restore/quit
         self.tray.capture_main_hwnd();
-        if self.tray.take_quit_requested() {
+        if self.tray.take_quit_requested() && !self.hid.is_ota_busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -703,12 +718,29 @@ impl eframe::App for Crush80App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if self.start_minimized_pending {
-            self.start_minimized_pending = false;
-            self.tray.hide_main_window();
             #[cfg(windows)]
-            tray::hide_main_window();
+            {
+                self.start_minimized_pending = false;
+                self.tray.hide_main_window();
+                tray::hide_main_window();
+            }
             #[cfg(target_os = "linux")]
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            {
+                if tray::supports_hide_to_tray() {
+                    // On X11, wait up to 2s for async SNI tray registration before hiding so we never strand the process.
+                    if self.tray.can_hide_to_tray() {
+                        self.start_minimized_pending = false;
+                        self.tray.hide_main_window();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    } else if self.start_time.elapsed() >= Duration::from_secs(2) {
+                        self.start_minimized_pending = false;
+                    }
+                } else {
+                    // On Wayland, winit set_visible(false) is a no-op; use native taskbar minimize without marking hidden.
+                    self.start_minimized_pending = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+            }
         }
         if self.tray.show_requested.swap(false, Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -754,6 +786,7 @@ impl eframe::App for Crush80App {
                     if self.capture_step < shots.len() {
                         self.tab = shots[self.capture_step].0;
                     } else {
+                        autoswitch::shutdown_foreground_watcher();
                         std::process::exit(0);
                     }
                 }
@@ -869,8 +902,8 @@ impl eframe::App for Crush80App {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if titlebar_win_btn(ui, 2) {
-                            self.macro_recording = false;
-                            if self.tray.is_available() {
+                            self.stop_macro_recording();
+                            if self.tray.can_hide_to_tray() {
                                 self.tray.hide_main_window();
                                 #[cfg(target_os = "linux")]
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -1105,7 +1138,7 @@ impl eframe::App for Crush80App {
                 for (tab, label, icon_id) in items {
                     if nav_rail_button(ui, label, icon_id, self.tab == tab) {
                         if tab != NavTab::Macros {
-                            self.macro_recording = false;
+                            self.stop_macro_recording();
                         }
                         self.tab = tab;
                     }

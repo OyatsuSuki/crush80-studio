@@ -43,25 +43,65 @@ pub struct BluetoothBatteryInfo {
     pub battery: Option<u8>,
 }
 
-fn runtime_base_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
+/// Ensures `dir` exists as a non-symlink directory owned by the current UID with mode `0o700`.
+pub fn ensure_private_runtime_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let my_uid = unsafe { libc::getuid() };
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!("不安全的运行时目录（符号链接或非目录）: {}", dir.display()));
+            }
+            if meta.uid() != my_uid {
+                return Err(format!("运行时目录所有者不匹配: {}", dir.display()));
+            }
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| format!("创建私有运行时目录失败: {}", e))?;
+            let meta = std::fs::symlink_metadata(dir)
+                .map_err(|e| format!("校验私有运行时目录失败: {}", e))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != my_uid {
+                return Err(format!("运行时目录校验失败: {}", dir.display()));
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("检查运行时目录失败: {}", e)),
     }
-    let uid = unsafe { libc::getuid() };
-    PathBuf::from(format!("/tmp/crush80-studio-{}", uid))
 }
 
-fn wake_socket_path() -> PathBuf {
-    runtime_base_dir().join("crush80-studio.sock")
+pub fn runtime_base_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let sub = PathBuf::from(dir).join("crush80-studio");
+        ensure_private_runtime_dir(&sub)?;
+        return Ok(sub);
+    }
+    let uid = unsafe { libc::getuid() };
+    let fallback = PathBuf::from(format!("/tmp/crush80-studio-{}", uid));
+    ensure_private_runtime_dir(&fallback)?;
+    Ok(fallback)
+}
+
+fn wake_socket_path() -> Option<PathBuf> {
+    runtime_base_dir().ok().map(|d| d.join("crush80-studio.sock"))
 }
 
 /// Acquires an exclusive `flock` single-instance lock.
 /// If another instance is already running, pings its Unix socket to restore/focus its window and returns `None`.
 pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
-    let dir = runtime_base_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let Ok(dir) = runtime_base_dir() else {
+        return Some(SingleInstanceGuard {
+            lock_fd: -1,
+            sock_path: None,
+        });
+    };
     let lock_path = dir.join("crush80-studio.lock");
-    let sock_path = wake_socket_path();
+    let sock_path = dir.join("crush80-studio.sock");
 
     let Ok(cpath) = CString::new(lock_path.as_os_str().as_bytes()) else {
         return Some(SingleInstanceGuard {
@@ -103,7 +143,9 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
 
 /// Listens on the single-instance Unix socket so launching a duplicate instance restores & focuses the window.
 pub fn spawn_wake_listener(tray: Arc<TrayState>, ctx: egui::Context) {
-    let sock_path = wake_socket_path();
+    let Some(sock_path) = wake_socket_path() else {
+        return;
+    };
     let _ = std::fs::remove_file(&sock_path);
     let Ok(listener) = UnixListener::bind(&sock_path) else {
         return;
@@ -111,6 +153,7 @@ pub fn spawn_wake_listener(tray: Arc<TrayState>, ctx: egui::Context) {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let mut stream = conn;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
             let mut buf = [0u8; 32];
             let _ = stream.read(&mut buf);
             tray.window_hidden.store(false, Ordering::SeqCst);
@@ -314,14 +357,15 @@ pub fn save_file_dialog(
 }
 
 pub fn notify_warning(title: &str, message: &str) {
-    if Command::new("kdialog")
+    let spawned = Command::new("kdialog")
         .args(["--title", title, "--sorry", message])
         .spawn()
-        .is_ok()
-    {
-        return;
+        .or_else(|_| Command::new("notify-send").args([title, message]).spawn());
+    if let Ok(mut child) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
-    let _ = Command::new("notify-send").args([title, message]).spawn();
 }
 
 /// Parses `upower -d` output for a Bluetooth Crush 80 keyboard battery entry.
@@ -435,5 +479,29 @@ Device: /org/freedesktop/UPower/devices/keyboard_dev_AA_BB_CC_DD_EE_FF
             parse_upower_crush80_battery("Device: BAT0\n  model: ThinkPad\n  percentage: 99%\n"),
             None
         );
+    }
+
+    #[test]
+    fn test_ensure_private_runtime_dir_rejects_symlink_and_enforces_0700() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let base = std::env::temp_dir().join(format!("c80_priv_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let real_target = base.join("real");
+        std::fs::create_dir_all(&real_target).unwrap();
+        let link = base.join("link");
+        symlink(&real_target, &link).unwrap();
+
+        // Symlink MUST be rejected to prevent /tmp symlink attacks
+        assert!(ensure_private_runtime_dir(&link).is_err());
+
+        // New private dir succeeds with 0700 permissions
+        let priv_dir = base.join("priv");
+        ensure_private_runtime_dir(&priv_dir).unwrap();
+        let mode = std::fs::symlink_metadata(&priv_dir).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

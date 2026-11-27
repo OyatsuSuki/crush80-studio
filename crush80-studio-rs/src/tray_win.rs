@@ -65,6 +65,10 @@ impl TrayState {
         true
     }
 
+    pub fn can_hide_to_tray(&self) -> bool {
+        true
+    }
+
     pub fn take_quit_requested(&self) -> bool {
         false
     }

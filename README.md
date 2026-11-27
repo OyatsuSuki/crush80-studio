@@ -102,7 +102,7 @@ cd ..
 `linux/install.sh` installs:
 - Binary to `~/.local/bin/crush80-studio`
 - Icon & application menu `.desktop` entry
-- `/etc/udev/rules.d/99-crush80.rules` (`TAG+="uaccess"` for `320f:5055` & `320f:5088`, enabling rootless `/dev/hidraw*` access)
+- `/etc/udev/rules.d/70-crush80.rules` (`TAG+="uaccess"` for `320f:5055` & `320f:5088`, enabling rootless `/dev/hidraw*` access)
 
 ### 3. Build `Ember` Firmware (Optional)
 

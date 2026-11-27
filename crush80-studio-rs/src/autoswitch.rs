@@ -110,6 +110,21 @@ pub fn parse_sway_focused_app(json: &str) -> String {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_kwin_load_script_id(stdout: &str) -> Option<i32> {
+    let mut parts = stdout.split_whitespace();
+    let sig = parts.next()?;
+    if sig != "i" {
+        return None;
+    }
+    let id = parts.next()?.parse::<i32>().ok()?;
+    if id >= 0 {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_xprop_pid(output: &str) -> Option<u32> {
     let (_, rhs) = output.split_once('=')?;
     rhs.trim().parse::<u32>().ok()
@@ -182,17 +197,26 @@ pub fn get_foreground_exe() -> String {
 
 #[cfg(target_os = "linux")]
 mod linux_fg {
-    use super::{parse_hyprland_active_window, parse_sway_focused_app, parse_xprop_pid};
+    use super::{
+        parse_hyprland_active_window, parse_kwin_load_script_id, parse_sway_focused_app,
+        parse_xprop_pid,
+    };
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::time::Duration;
 
     const KWIN_SCRIPT_PLUGIN: &str = "crush80_autoswitch";
     const DBUS_SERVICE: &str = "org.crush80.Studio.ActiveWindow";
     const DBUS_PATH: &str = "/ActiveWindow";
 
     static KWIN_ACTIVE: OnceLock<Mutex<String>> = OnceLock::new();
-    static KWIN_STARTED: OnceLock<bool> = OnceLock::new();
+    static KWIN_DBUS_STARTED: AtomicBool = AtomicBool::new(false);
+    static KWIN_DBUS_READY: AtomicBool = AtomicBool::new(false);
+    static KWIN_SCRIPT_LOADED: AtomicBool = AtomicBool::new(false);
 
     fn active_store() -> &'static Mutex<String> {
         KWIN_ACTIVE.get_or_init(|| Mutex::new(String::new()))
@@ -209,12 +233,9 @@ mod linux_fg {
         }
     }
 
-    fn kwin_script_path() -> PathBuf {
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        base.join("crush80-kwin-watcher.js")
+    fn kwin_script_path() -> Result<PathBuf, String> {
+        let base = crate::win_sys::runtime_base_dir()?;
+        Ok(base.join("crush80-kwin-watcher.js"))
     }
 
     fn is_kde_wayland() -> bool {
@@ -223,92 +244,117 @@ mod linux_fg {
         session.eq_ignore_ascii_case("wayland") && desktop.to_ascii_uppercase().contains("KDE")
     }
 
-    /// Starts the event-driven KDE Plasma 6 KWin Scripting D-Bus bridge (once per process).
+    /// Starts the event-driven KDE Plasma 6 KWin Scripting D-Bus bridge (lazy, only when AutoSwitch is enabled).
     pub(super) fn ensure_started() {
-        if !is_kde_wayland() {
+        if !is_kde_wayland() || KWIN_SCRIPT_LOADED.load(Ordering::Acquire) {
             return;
         }
-        KWIN_STARTED.get_or_init(|| {
-            // Spawn session D-Bus receiver thread first so KWin's initial report arrives cleanly
-            std::thread::spawn(|| {
+
+        // Start the session D-Bus receiver thread once and wait on a channel for actual readiness.
+        if !KWIN_DBUS_STARTED.swap(true, Ordering::AcqRel) {
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
+            std::thread::spawn(move || {
                 let conn = zbus::blocking::connection::Builder::session()
                     .and_then(|b| b.name(DBUS_SERVICE))
                     .and_then(|b| b.serve_at(DBUS_PATH, ActiveWindowReceiver))
                     .and_then(|b| b.build());
-                if let Ok(_conn) = conn {
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(3600));
+                match conn {
+                    Ok(_conn) => {
+                        KWIN_DBUS_READY.store(true, Ordering::Release);
+                        let _ = ready_tx.send(true);
+                        loop {
+                            std::thread::sleep(Duration::from_secs(3600));
+                        }
+                    }
+                    Err(_) => {
+                        KWIN_DBUS_STARTED.store(false, Ordering::Release);
+                        let _ = ready_tx.send(false);
                     }
                 }
             });
+            let _ = ready_rx.recv_timeout(Duration::from_secs(2));
+        }
 
-            // Give the D-Bus service a moment to claim its well-known name before loading KWin script
-            std::thread::sleep(std::time::Duration::from_millis(120));
+        if !KWIN_DBUS_READY.load(Ordering::Acquire) {
+            return;
+        }
 
-            let script_path = kwin_script_path();
-            let js = format!(
-                "function report(w) {{\n\
-                     if (!w) return;\n\
-                     var cls = w.resourceClass || w.resourceName || \"\";\n\
-                     callDBus(\"{svc}\", \"{path}\", \"{svc}\", \"Set\", String(cls));\n\
-                 }}\n\
-                 workspace.windowActivated.connect(report);\n\
-                 if (workspace.activeWindow) report(workspace.activeWindow);\n",
-                svc = DBUS_SERVICE,
-                path = DBUS_PATH,
-            );
-            if std::fs::write(&script_path, js).is_err() {
-                return false;
-            }
-            let path_str = script_path.to_string_lossy().to_string();
+        let Ok(script_path) = kwin_script_path() else {
+            return;
+        };
+        let js = format!(
+            "function report(w) {{\n\
+                 if (!w) return;\n\
+                 var cls = w.resourceClass || w.resourceName || \"\";\n\
+                 callDBus(\"{svc}\", \"{path}\", \"{svc}\", \"Set\", String(cls));\n\
+             }}\n\
+             workspace.windowActivated.connect(report);\n\
+             if (workspace.activeWindow) report(workspace.activeWindow);\n",
+            svc = DBUS_SERVICE,
+            path = DBUS_PATH,
+        );
+        let _ = std::fs::remove_file(&script_path);
+        let wrote = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&script_path)
+            .and_then(|mut f| f.write_all(js.as_bytes()));
+        if wrote.is_err() {
+            return;
+        }
+        let path_str = script_path.to_string_lossy().to_string();
 
-            // Clean up any stale registration, load the script, and start it
-            let _ = Command::new("busctl")
-                .args([
-                    "--user",
-                    "call",
-                    "org.kde.KWin",
-                    "/Scripting",
-                    "org.kde.kwin.Scripting",
-                    "unloadScript",
-                    "s",
-                    KWIN_SCRIPT_PLUGIN,
-                ])
-                .output();
-            let loaded = Command::new("busctl")
-                .args([
-                    "--user",
-                    "call",
-                    "org.kde.KWin",
-                    "/Scripting",
-                    "org.kde.kwin.Scripting",
-                    "loadScript",
-                    "ss",
-                    &path_str,
-                    KWIN_SCRIPT_PLUGIN,
-                ])
-                .output();
-            if let Ok(out) = loaded {
-                if out.status.success() {
-                    let _ = Command::new("busctl")
-                        .args([
-                            "--user",
-                            "call",
-                            "org.kde.KWin",
-                            "/Scripting",
-                            "org.kde.kwin.Scripting",
-                            "start",
-                        ])
-                        .output();
-                    return true;
+        // Clean up any stale registration, load the script, verify non-negative ID, and start it
+        let _ = Command::new("busctl")
+            .args([
+                "--user",
+                "call",
+                "org.kde.KWin",
+                "/Scripting",
+                "org.kde.kwin.Scripting",
+                "unloadScript",
+                "s",
+                KWIN_SCRIPT_PLUGIN,
+            ])
+            .output();
+        let loaded = Command::new("busctl")
+            .args([
+                "--user",
+                "call",
+                "org.kde.KWin",
+                "/Scripting",
+                "org.kde.kwin.Scripting",
+                "loadScript",
+                "ss",
+                &path_str,
+                KWIN_SCRIPT_PLUGIN,
+            ])
+            .output();
+        if let Ok(out) = loaded {
+            if out.status.success()
+                && parse_kwin_load_script_id(&String::from_utf8_lossy(&out.stdout)).is_some()
+            {
+                let started = Command::new("busctl")
+                    .args([
+                        "--user",
+                        "call",
+                        "org.kde.KWin",
+                        "/Scripting",
+                        "org.kde.kwin.Scripting",
+                        "start",
+                    ])
+                    .output();
+                if started.is_ok_and(|o| o.status.success()) {
+                    KWIN_SCRIPT_LOADED.store(true, Ordering::Release);
                 }
             }
-            false
-        });
+        }
     }
 
     pub(super) fn shutdown() {
-        if KWIN_STARTED.get().copied().unwrap_or(false) {
+        if KWIN_SCRIPT_LOADED.swap(false, Ordering::AcqRel) {
             let _ = Command::new("busctl")
                 .args([
                     "--user",
@@ -321,7 +367,9 @@ mod linux_fg {
                     KWIN_SCRIPT_PLUGIN,
                 ])
                 .output();
-            let _ = std::fs::remove_file(kwin_script_path());
+            if let Ok(p) = kwin_script_path() {
+                let _ = std::fs::remove_file(p);
+            }
         }
     }
 
@@ -456,6 +504,13 @@ pub fn spawn_watcher(
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(800));
         if hid.is_ota_busy() {
+            continue;
+        }
+        let enabled = shared
+            .lock()
+            .map(|st| st.cfg.enabled)
+            .unwrap_or(false);
+        if !enabled {
             continue;
         }
         let exe = get_foreground_exe();
@@ -625,5 +680,8 @@ mod tests {
         );
         assert_eq!(parse_xprop_pid("_NET_WM_PID(CARDINAL) = 12345\n"), Some(12345));
         assert_eq!(parse_xprop_pid("_NET_WM_PID:  not found.\n"), None);
+        assert_eq!(parse_kwin_load_script_id("i 3\n"), Some(3));
+        assert_eq!(parse_kwin_load_script_id("i 0\n"), Some(0));
+        assert_eq!(parse_kwin_load_script_id("i -1\n"), None);
     }
 }

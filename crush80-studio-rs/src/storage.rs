@@ -95,6 +95,7 @@ pub fn resolve_data_dir_with(exe_dir: Option<&Path>, appdata: Option<&Path>) -> 
         .unwrap_or_else(|| PathBuf::from("data"))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub fn resolve_linux_config_root(
     xdg_config_home: Option<&Path>,
     home: Option<&Path>,

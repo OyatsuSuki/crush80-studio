@@ -19,7 +19,8 @@ impl Crush80App {
         // (fixes Windows egui `Modifiers::command == ctrl` phantom LWin bug and never spies unfocused apps!).
         if self.macro_recording {
             let now = Instant::now();
-            let (events, cur_mods, focused) = ui.ctx().input(|i| {
+            #[cfg(windows)]
+            let (events, focused) = ui.ctx().input(|i| {
                 let evs: Vec<(egui::Key, bool)> = i
                     .events
                     .iter()
@@ -34,8 +35,7 @@ impl Crush80App {
                         _ => None,
                     })
                     .collect();
-                let mods = [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt, false];
-                (evs, mods, i.focused)
+                (evs, i.focused)
             });
 
             #[cfg(windows)]
@@ -68,6 +68,24 @@ impl Crush80App {
             #[cfg(target_os = "linux")]
             {
                 let _ = (&WIN32_SPECIAL_HIDS, win_sys::step_special_keys);
+                let (events, cur_mods, focused) = ui.ctx().input(|i| {
+                    let evs: Vec<(egui::Key, bool)> = i
+                        .events
+                        .iter()
+                        .filter_map(|ev| match ev {
+                            egui::Event::Key {
+                                key,
+                                physical_key,
+                                pressed,
+                                repeat: false,
+                                ..
+                            } => Some((physical_key.unwrap_or(*key), *pressed)),
+                            _ => None,
+                        })
+                        .collect();
+                    let mods = [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt, false];
+                    (evs, mods, i.focused)
+                });
                 let (mod_down, mod_up, next_mods) =
                     crate::ui::tester::step_egui_modifiers(self.macro_prev_mods, cur_mods, focused);
                 for hid in mod_down {
@@ -76,8 +94,18 @@ impl Crush80App {
                 if focused {
                     for (key, pressed) in events {
                         if let Some(hid) = egui_key_to_hid(key) {
+                            if pressed {
+                                self.macro_pressed_keys.insert(hid);
+                            } else {
+                                self.macro_pressed_keys.remove(&hid);
+                            }
                             self.push_recorded_macro_key(hid, pressed, now);
                         }
+                    }
+                } else if !self.macro_pressed_keys.is_empty() {
+                    let held: Vec<u8> = self.macro_pressed_keys.drain().collect();
+                    for hid in held {
+                        self.push_recorded_macro_key(hid, false, now);
                     }
                 }
                 for hid in mod_up {
@@ -105,7 +133,7 @@ impl Crush80App {
                 .rounding(Rounding::same(7.0))
                 .min_size(Vec2::new(118.0, 28.0));
                 if ui.add_enabled(write_enabled, write_btn).clicked() {
-                    self.macro_recording = false;
+                    self.stop_macro_recording();
                     self.mark_ui_edit();
                     match encode_macro_buffer(&self.macro_slots) {
                         Ok(raw) => {
@@ -141,7 +169,7 @@ impl Crush80App {
                         format!("M{}", i)
                     };
                     if chip_button(ui, &label, self.active_macro_slot == i) {
-                        self.macro_recording = false;
+                        self.stop_macro_recording();
                         self.active_macro_slot = i;
                     }
                 }
@@ -169,12 +197,14 @@ impl Crush80App {
                     .rounding(Rounding::same(7.0))
                     .min_size(Vec2::new(96.0, 28.0));
                     if ui.add(stop_btn).clicked() {
-                        self.macro_recording = false;
+                        self.stop_macro_recording();
                     }
                 } else if primary_button(ui, s.macro_record, 96.0) {
                     self.macro_recording = true;
                     self.macro_last_event_time = None;
                     self.macro_prev_special = win_sys::poll_win32_special_keys();
+                    self.macro_prev_mods = [false; 4];
+                    self.macro_pressed_keys.clear();
                 }
 
                 if chip_button(ui, s.macro_rec_delay, self.macro_record_delays) {

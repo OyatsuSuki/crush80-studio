@@ -108,7 +108,7 @@ jobs:
         run: |
           mkdir -p dist/crush80-studio-linux-x86_64
           cp crush80-studio-rs/target/release/crush80-studio dist/crush80-studio-linux-x86_64/
-          cp linux/install.sh linux/99-crush80.rules crush80_icon.png dist/crush80-studio-linux-x86_64/
+          cp linux/install.sh linux/70-crush80.rules crush80_icon.png dist/crush80-studio-linux-x86_64/
           chmod +x dist/crush80-studio-linux-x86_64/crush80-studio dist/crush80-studio-linux-x86_64/install.sh
           tar -C dist -czf crush80-studio-linux-x86_64.tar.gz crush80-studio-linux-x86_64
           sha256sum crush80-studio-linux-x86_64.tar.gz > SHA256SUMS-linux.txt

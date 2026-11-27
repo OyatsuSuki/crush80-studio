@@ -83,6 +83,7 @@ pub enum HidEvent {
         rgb: Option<RgbState>,
         hw: Option<HardwareConfig>,
         bt_info: Option<BluetoothBatteryInfo>,
+        permission_denied: bool,
     },
     KeyUpdated {
         layer: u8,
@@ -460,6 +461,7 @@ impl HidWorkerHandle {
                 let mut last_ble_probe: Option<Instant> = None;
                 let mut cached_bt: Option<BluetoothBatteryInfo> = None;
                 let mut last_connected = false;
+                let mut last_perm_denied = false;
                 let mut last_pid = 0u16;
                 let mut last_rgb: Option<RgbState> = None;
                 let mut last_hw: Option<HardwareConfig> = None;
@@ -494,11 +496,13 @@ impl HidWorkerHandle {
                             update_tray_tip(&tray, cur_lang, true, pid, hw.battery);
 
                             let changed = !last_connected
+                                || last_perm_denied
                                 || last_pid != pid
                                 || last_rgb.as_ref() != Some(&rgb)
                                 || last_hw.as_ref() != Some(&hw);
                             if changed {
                                 last_connected = true;
+                                last_perm_denied = false;
                                 last_pid = pid;
                                 last_rgb = Some(rgb.clone());
                                 last_hw = Some(hw.clone());
@@ -508,12 +512,34 @@ impl HidWorkerHandle {
                                     rgb: Some(rgb),
                                     hw: Some(hw),
                                     bt_info: None,
+                                    permission_denied: false,
                                 });
                                 ctx.request_repaint();
                             }
                         }
-                        Err(_) => {
-                            // Only scan Windows PnP Bluetooth devices every 12s when USB/2.4G is offline
+                        Err(err) => {
+                            let perm_denied = crate::hid::backend::is_permission_error(&err);
+                            if perm_denied {
+                                if !last_perm_denied || last_connected {
+                                    last_connected = false;
+                                    last_perm_denied = true;
+                                    last_pid = 0;
+                                    last_rgb = None;
+                                    last_hw = None;
+                                    update_tray_tip(&tray, cur_lang, false, 0, None);
+                                    let _ = ev_tx.send(HidEvent::LiveUpdate {
+                                        connected: false,
+                                        pid: 0,
+                                        rgb: None,
+                                        hw: None,
+                                        bt_info: None,
+                                        permission_denied: true,
+                                    });
+                                    ctx.request_repaint();
+                                }
+                                continue;
+                            }
+                            // Only scan Bluetooth devices every 12s when USB/2.4G is offline
                             let now = Instant::now();
                             if should_probe_ble(last_ble_probe, now) {
                                 cached_bt = query_bluetooth_crush80();
@@ -522,10 +548,12 @@ impl HidWorkerHandle {
                             if let Some(bt) = cached_bt.clone() {
                                 update_tray_tip(&tray, cur_lang, true, PID_BLUETOOTH, bt.battery);
                                 let changed = !last_connected
+                                    || last_perm_denied
                                     || last_pid != PID_BLUETOOTH
                                     || last_hw.as_ref().and_then(|h| h.battery) != bt.battery;
                                 if changed {
                                     last_connected = true;
+                                    last_perm_denied = false;
                                     last_pid = PID_BLUETOOTH;
                                     let hw = HardwareConfig {
                                         battery: bt.battery,
@@ -538,11 +566,13 @@ impl HidWorkerHandle {
                                         rgb: None,
                                         hw: Some(hw),
                                         bt_info: Some(bt),
+                                        permission_denied: false,
                                     });
                                     ctx.request_repaint();
                                 }
-                            } else if last_connected {
+                            } else if last_connected || last_perm_denied {
                                 last_connected = false;
+                                last_perm_denied = false;
                                 last_pid = 0;
                                 last_rgb = None;
                                 last_hw = None;
@@ -553,6 +583,7 @@ impl HidWorkerHandle {
                                     rgb: None,
                                     hw: None,
                                     bt_info: None,
+                                    permission_denied: false,
                                 });
                                 ctx.request_repaint();
                             }

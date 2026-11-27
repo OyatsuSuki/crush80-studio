@@ -30,7 +30,7 @@ for candidate in "$SCRIPT_DIR/crush80_icon.png" "$ROOT_DIR/crush80_icon.png"; do
     fi
 done
 
-RULES_SRC="$SCRIPT_DIR/99-crush80.rules"
+RULES_SRC="$SCRIPT_DIR/70-crush80.rules"
 
 BIN_DST="$HOME/.local/bin/crush80-studio"
 ICON_DST="$HOME/.local/share/icons/hicolor/256x256/apps/crush80-studio.png"
@@ -66,8 +66,9 @@ fi
 
 if [[ -f "$RULES_SRC" ]]; then
     echo ""
-    echo "Installing udev rule to /etc/udev/rules.d/99-crush80.rules (requires sudo)..."
-    sudo install -m 644 "$RULES_SRC" /etc/udev/rules.d/99-crush80.rules
+    echo "Installing udev rule to /etc/udev/rules.d/70-crush80.rules (requires sudo)..."
+    sudo rm -f /etc/udev/rules.d/99-crush80.rules
+    sudo install -m 644 "$RULES_SRC" /etc/udev/rules.d/70-crush80.rules
     sudo udevadm control --reload-rules
     sudo udevadm trigger --subsystem-match=hidraw
     echo "udev rule installed and reloaded! Unplug/replug USB if already connected."

@@ -133,8 +133,8 @@ impl Crush80App {
                 }
 
                 if let Some(official_path) = find_bundled_firmware(&[
-                    r"wobkey-crush80-reboot-pro-firmware\firmware\official\Crush80-RGB-20260618-official.bin",
-                    r"firmware\official\Crush80-RGB-20260618-official.bin",
+                    "wobkey-crush80-reboot-pro-firmware/firmware/official/Crush80-RGB-20260618-official.bin",
+                    "firmware/official/Crush80-RGB-20260618-official.bin",
                 ]) {
                     if chip_button(ui, s.ota_rollback_official, false) {
                         self.load_ota_file(official_path);
