@@ -180,6 +180,7 @@ pub struct Strings {
     pub tester_state_chatter: &'static str,
     pub tester_fn_tooltip: &'static str,
     pub prof_empty_hint: &'static str,
+    pub hidraw_perm_hint: &'static str,
 }
 
 pub fn tr(lang: Lang) -> &'static Strings {
@@ -211,7 +212,7 @@ static ZH: Strings = Strings {
     save_flash: "保存到键盘",
     saved_flash: "已永久写入键盘闪存",
     autostart: "开机自启",
-    autostart_sub: "登录 Windows 时自动在后台运行",
+    autostart_sub: "登录系统时自动在后台运行",
     start_minimized: "启动时最小化到托盘",
     reconnected: "键盘已重新连接",
     restore_key: "恢复单键默认",
@@ -350,6 +351,7 @@ static ZH: Strings = Strings {
     tester_state_chatter: "连击",
     tester_fn_tooltip: "固件内部层切换键，不向操作系统发送按键码",
     prof_empty_hint: "尚未保存配置方案，在上方输入名称即可将当前键位、宏与灯光存为快照",
+    hidraw_perm_hint: "检测到 Crush 80 但缺少 /dev/hidraw 权限，请运行 linux/install.sh 安装 udev 规则",
 };
 
 static EN: Strings = Strings {
@@ -512,6 +514,7 @@ static EN: Strings = Strings {
     tester_state_chatter: "Chatter",
     tester_fn_tooltip: "Firmware-internal layer key; does not emit an OS HID keycode.",
     prof_empty_hint: "No saved profiles yet. Enter a name above to snapshot your current keymap, macros, and lighting.",
+    hidraw_perm_hint: "Crush 80 detected, but /dev/hidraw permission denied. Run linux/install.sh to install udev rules.",
 };
 
 static JA: Strings = Strings {
@@ -674,6 +677,7 @@ static JA: Strings = Strings {
     tester_state_chatter: "異常",
     tester_fn_tooltip: "ファームウェア内部レイヤー切替キー（OS へキーコードは送信されません）",
     prof_empty_hint: "保存済みプロファイルはありません。上に名前を入力して現在の設定を保存できます。",
+    hidraw_perm_hint: "Crush 80 を検出しましたが /dev/hidraw の権限がありません。linux/install.sh で udev ルールをインストールしてください。",
 };
 
 pub fn norgb_effect_label(lang: Lang, id: u8) -> &'static str {

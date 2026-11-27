@@ -3,7 +3,9 @@ use crate::keycodes::{decode_keycode_for, factory_default_key_for, layout_for};
 use crate::macro_codec::{egui_key_to_hid, hid_to_name};
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
-use crate::{win_sys, Crush80App, TesterEvent, WIN32_SPECIAL_HIDS};
+#[cfg(windows)]
+use crate::WIN32_SPECIAL_HIDS;
+use crate::{win_sys, Crush80App, TesterEvent};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use std::time::Instant;
 
@@ -13,6 +15,37 @@ struct DiagRow {
     best_gap: Option<u64>,
     hold: Option<u64>,
     chatters: u64,
+}
+
+/// Focus-gated edge detector for `egui::Modifiers` (`[ctrl, shift, alt, super]`) on Linux/Wayland,
+/// mapping to standard HID modifier keycodes `[LCtrl, LShift, LAlt, LWin]`.
+/// When `focused == false`, immediately releases all previously held modifiers so none stick.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn step_egui_modifiers(
+    prev: [bool; 4],
+    cur: [bool; 4],
+    focused: bool,
+) -> (Vec<u8>, Vec<u8>, [bool; 4]) {
+    const MOD_HIDS: [u8; 4] = [0xE0, 0xE1, 0xE2, 0xE3];
+    let mut down = Vec::new();
+    let mut up = Vec::new();
+    let mut next = [false; 4];
+    for i in 0..4 {
+        if focused {
+            if !prev[i] && cur[i] {
+                down.push(MOD_HIDS[i]);
+            } else if prev[i] && !cur[i] {
+                up.push(MOD_HIDS[i]);
+            }
+            next[i] = cur[i];
+        } else {
+            if prev[i] {
+                up.push(MOD_HIDS[i]);
+            }
+            next[i] = false;
+        }
+    }
+    (down, up, next)
 }
 
 /// Returns true for firmware-internal layer/system keycodes (e.g. Fn1 / MO(1)) that never emit an OS HID report.
@@ -95,24 +128,25 @@ impl Crush80App {
     pub fn ui_tester(&mut self, ui: &mut egui::Ui) {
         let s = tr(self.lang);
 
-        // Capture live keyboard events + Win32 hardware-distinguished modifiers & special keys
-        // (LCtrl/RCtrl/LShift/RShift/LAlt/RAlt/LWin/RWin/CapsLock/PrtSc/ScrLk/Pause/Menu/F13/Mute).
+        // Capture live keyboard events + platform modifier/special keys
         let now = Instant::now();
-        let (events, focused) = ui.ctx().input(|i| {
+        let (events, cur_mods, focused) = ui.ctx().input(|i| {
             let evs: Vec<(egui::Key, bool)> = i
                 .events
                 .iter()
                 .filter_map(|ev| match ev {
                     egui::Event::Key {
                         key,
+                        physical_key,
                         pressed,
                         repeat: false,
                         ..
-                    } => Some((*key, *pressed)),
+                    } => Some((physical_key.unwrap_or(*key), *pressed)),
                     _ => None,
                 })
                 .collect();
-            (evs, i.focused)
+            let mods = [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt, false];
+            (evs, mods, i.focused)
         });
 
         if focused {
@@ -124,29 +158,48 @@ impl Crush80App {
                 }
             });
 
-            let cur_special = win_sys::poll_win32_special_keys();
-            let (spec_down, spec_up, next_special) = win_sys::step_special_keys(
-                self.tester_prev_special,
-                cur_special,
-                &WIN32_SPECIAL_HIDS,
-                true,
-            );
-            for hid in spec_down {
-                self.record_tester_press(hid, now);
+            #[cfg(windows)]
+            {
+                let cur_special = win_sys::poll_win32_special_keys();
+                let (spec_down, spec_up, next_special) = win_sys::step_special_keys(
+                    self.tester_prev_special,
+                    cur_special,
+                    &WIN32_SPECIAL_HIDS,
+                    true,
+                );
+                for hid in spec_down {
+                    self.record_tester_press(hid, now);
+                }
+                for hid in spec_up {
+                    self.record_tester_release(hid, now);
+                }
+                self.tester_prev_special = next_special;
             }
-            for hid in spec_up {
-                self.record_tester_release(hid, now);
+
+            #[cfg(target_os = "linux")]
+            {
+                let _ = (win_sys::poll_win32_special_keys, win_sys::step_special_keys);
+                let (mod_down, mod_up, next_mods) =
+                    step_egui_modifiers(self.tester_prev_mods, cur_mods, true);
+                for hid in mod_down {
+                    self.record_tester_press(hid, now);
+                }
+                for hid in mod_up {
+                    self.record_tester_release(hid, now);
+                }
+                self.tester_prev_mods = next_mods;
             }
-            self.tester_prev_special = next_special;
 
             for (key, pressed) in events {
                 if let Some(hid) = egui_key_to_hid(key) {
-                    if !WIN32_SPECIAL_HIDS.contains(&hid) {
-                        if pressed {
-                            self.record_tester_press(hid, now);
-                        } else {
-                            self.record_tester_release(hid, now);
-                        }
+                    #[cfg(windows)]
+                    if WIN32_SPECIAL_HIDS.contains(&hid) {
+                        continue;
+                    }
+                    if pressed {
+                        self.record_tester_press(hid, now);
+                    } else {
+                        self.record_tester_release(hid, now);
                     }
                 }
             }
@@ -160,6 +213,8 @@ impl Crush80App {
                 }
             }
             self.tester_prev_special = [false; win_sys::SPECIAL_KEY_COUNT];
+            let (_, _, next_mods) = step_egui_modifiers(self.tester_prev_mods, cur_mods, false);
+            self.tester_prev_mods = next_mods;
         }
 
         // Compute testable key coverage (exclude firmware-internal keys like Fn1)
@@ -673,5 +728,34 @@ impl Crush80App {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_step_egui_modifiers_releases_all_on_focus_loss() {
+        let none = [false; 4];
+        let ctrl_alt = [true, false, true, false];
+
+        // Unfocused: pressing Ctrl+Alt must not be captured
+        let (down, up, next) = step_egui_modifiers(none, ctrl_alt, false);
+        assert!(down.is_empty());
+        assert!(up.is_empty());
+        assert_eq!(next, none);
+
+        // Focused: pressing Ctrl+Alt emits LCtrl (0xE0) and LAlt (0xE2)
+        let (down, up, next) = step_egui_modifiers(none, ctrl_alt, true);
+        assert_eq!(down, vec![0xE0, 0xE2]);
+        assert!(up.is_empty());
+        assert_eq!(next, ctrl_alt);
+
+        // Focus lost while still holding Ctrl+Alt (e.g. screenshot shortcut): immediately releases both!
+        let (down, up, next) = step_egui_modifiers(ctrl_alt, ctrl_alt, false);
+        assert!(down.is_empty());
+        assert_eq!(up, vec![0xE0, 0xE2]);
+        assert_eq!(next, none);
     }
 }

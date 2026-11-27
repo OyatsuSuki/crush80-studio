@@ -19,47 +19,72 @@ impl Crush80App {
         // (fixes Windows egui `Modifiers::command == ctrl` phantom LWin bug and never spies unfocused apps!).
         if self.macro_recording {
             let now = Instant::now();
-            let (events, focused) = ui.ctx().input(|i| {
+            let (events, cur_mods, focused) = ui.ctx().input(|i| {
                 let evs: Vec<(egui::Key, bool)> = i
                     .events
                     .iter()
                     .filter_map(|ev| match ev {
                         egui::Event::Key {
                             key,
+                            physical_key,
                             pressed,
                             repeat: false,
                             ..
-                        } => Some((*key, *pressed)),
+                        } => Some((physical_key.unwrap_or(*key), *pressed)),
                         _ => None,
                     })
                     .collect();
-                (evs, i.focused)
+                let mods = [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt, false];
+                (evs, mods, i.focused)
             });
 
-            let cur_special = win_sys::poll_win32_special_keys();
-            let (spec_down, spec_up, next_special) = win_sys::step_special_keys(
-                self.macro_prev_special,
-                cur_special,
-                &WIN32_SPECIAL_HIDS,
-                focused,
-            );
-
-            for hid in spec_down {
-                self.push_recorded_macro_key(hid, true, now);
+            #[cfg(windows)]
+            {
+                let cur_special = win_sys::poll_win32_special_keys();
+                let (spec_down, spec_up, next_special) = win_sys::step_special_keys(
+                    self.macro_prev_special,
+                    cur_special,
+                    &WIN32_SPECIAL_HIDS,
+                    focused,
+                );
+                for hid in spec_down {
+                    self.push_recorded_macro_key(hid, true, now);
+                }
+                if focused {
+                    for (key, pressed) in events {
+                        if let Some(hid) = egui_key_to_hid(key) {
+                            if !WIN32_SPECIAL_HIDS.contains(&hid) {
+                                self.push_recorded_macro_key(hid, pressed, now);
+                            }
+                        }
+                    }
+                }
+                for hid in spec_up {
+                    self.push_recorded_macro_key(hid, false, now);
+                }
+                self.macro_prev_special = next_special;
             }
-            if focused {
-                for (key, pressed) in events {
-                    if let Some(hid) = egui_key_to_hid(key) {
-                        if !WIN32_SPECIAL_HIDS.contains(&hid) {
+
+            #[cfg(target_os = "linux")]
+            {
+                let _ = (&WIN32_SPECIAL_HIDS, win_sys::step_special_keys);
+                let (mod_down, mod_up, next_mods) =
+                    crate::ui::tester::step_egui_modifiers(self.macro_prev_mods, cur_mods, focused);
+                for hid in mod_down {
+                    self.push_recorded_macro_key(hid, true, now);
+                }
+                if focused {
+                    for (key, pressed) in events {
+                        if let Some(hid) = egui_key_to_hid(key) {
                             self.push_recorded_macro_key(hid, pressed, now);
                         }
                     }
                 }
+                for hid in mod_up {
+                    self.push_recorded_macro_key(hid, false, now);
+                }
+                self.macro_prev_mods = next_mods;
             }
-            for hid in spec_up {
-                self.push_recorded_macro_key(hid, false, now);
-            }
-            self.macro_prev_special = next_special;
         }
 
         let used = encoded_byte_len(&self.macro_slots);

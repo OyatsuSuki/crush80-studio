@@ -124,6 +124,7 @@ pub struct Crush80App {
     pub macro_record_delays: bool,
     pub macro_last_event_time: Option<Instant>,
     pub macro_prev_special: [bool; win_sys::SPECIAL_KEY_COUNT],
+    pub macro_prev_mods: [bool; 4],
     pub macro_text_input: String,
     pub macro_delay_input: u16,
     // Profiles
@@ -139,6 +140,7 @@ pub struct Crush80App {
     pub tester_chatter_keys: HashSet<u8>,
     pub tester_stats: HashMap<u8, TesterKeyStats>,
     pub tester_prev_special: [bool; win_sys::SPECIAL_KEY_COUNT],
+    pub tester_prev_mods: [bool; 4],
     pub tester_threshold_ms: u64,
     pub tester_total: u64,
     pub tester_chatter_count: u64,
@@ -267,6 +269,7 @@ impl Crush80App {
             macro_record_delays: false,
             macro_last_event_time: None,
             macro_prev_special: [false; win_sys::SPECIAL_KEY_COUNT],
+            macro_prev_mods: [false; 4],
             macro_text_input: String::new(),
             macro_delay_input: 50,
             profiles_dir,
@@ -279,6 +282,7 @@ impl Crush80App {
             tester_chatter_keys: HashSet::new(),
             tester_stats: HashMap::new(),
             tester_prev_special: [false; win_sys::SPECIAL_KEY_COUNT],
+            tester_prev_mods: [false; 4],
             tester_threshold_ms: 80,
             tester_total: 0,
             tester_chatter_count: 0,
@@ -440,6 +444,7 @@ impl Crush80App {
         self.tester_chatter_keys.clear();
         self.tester_stats.clear();
         self.tester_prev_special = [false; win_sys::SPECIAL_KEY_COUNT];
+        self.tester_prev_mods = [false; 4];
         self.tester_total = 0;
         self.tester_chatter_count = 0;
         self.tester_min_dt_ms = None;
@@ -588,7 +593,9 @@ impl Crush80App {
                     }
                     self.sync_selected_hex();
 
-                    if !warnings.is_empty() {
+                    if self.status.permission_denied {
+                        self.set_toast(s.hidraw_perm_hint, true);
+                    } else if !warnings.is_empty() {
                         self.set_toast(warnings.join(" | "), true);
                     } else if !self.status.connected {
                         self.set_toast(s.offline, true);
@@ -613,6 +620,7 @@ impl Crush80App {
                     self.status.connected = connected;
                     self.status.pid = pid;
                     if connected {
+                        self.status.permission_denied = false;
                         if pid == PID_BLUETOOTH {
                             self.status.firmware_crc = None;
                             self.status.firmware_name = s.bt_readonly_hint.into();
@@ -931,7 +939,9 @@ impl eframe::App for Crush80App {
                         ui.horizontal(|ui| {
                             let (dot_r, _) =
                                 ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            let col = if !self.status.connected {
+                            let col = if self.status.permission_denied {
+                                ACCENT
+                            } else if !self.status.connected {
                                 ROSE
                             } else if self.status.pid == PID_BLUETOOTH {
                                 CYAN
@@ -965,6 +975,10 @@ impl eframe::App for Crush80App {
                             };
                             ui.label(RichText::new(title).size(12.0).strong().color(TEXT_PRI));
                         });
+                        if self.status.permission_denied {
+                            ui.add_space(5.0);
+                            ui.label(RichText::new(s.hidraw_perm_hint).size(10.5).color(ACCENT));
+                        }
                         if self.status.connected {
                             ui.add_space(4.0);
                             ui.label(
