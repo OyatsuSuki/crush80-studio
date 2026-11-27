@@ -70,8 +70,9 @@ if [[ -f "$RULES_SRC" ]]; then
     sudo rm -f /etc/udev/rules.d/99-crush80.rules
     sudo install -m 644 "$RULES_SRC" /etc/udev/rules.d/70-crush80.rules
     sudo udevadm control --reload-rules
-    sudo udevadm trigger --subsystem-match=hidraw
-    echo "udev rule installed and reloaded! Unplug/replug USB if already connected."
+    sudo udevadm trigger --action=add --subsystem-match=hidraw
+    sudo udevadm settle
+    echo "udev rule installed and activated! Ready to use without unplugging USB."
 fi
 
 echo ""
