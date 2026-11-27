@@ -2,7 +2,7 @@
 //! Ensures `eframe::App::update` performs ZERO blocking HID I/O, coalesces high-frequency
 //! RGB/slider bursts, slows polling when hidden to tray, and guards against TOCTOU UI bounce.
 
-use crate::hid_win::{Crush80Hid, DeviceStatus, FullSnapshot, HardwareConfig, RgbState};
+use crate::hid::{Crush80Hid, DeviceStatus, FullSnapshot, HardwareConfig, RgbState};
 use crate::i18n::{tr, Lang};
 use crate::keycodes::BoardEdition;
 use crate::tray::TrayState;

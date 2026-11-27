@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autoswitch;
-mod hid_win;
+mod hid;
 mod hid_worker;
 mod i18n;
 mod keycodes;
@@ -14,7 +14,7 @@ mod win_sys;
 
 use autoswitch::{load_config, spawn_watcher, AutoSwitchShared};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
-use hid_win::{Crush80Hid, DeviceStatus, HardwareConfig, RgbState};
+use hid::{Crush80Hid, DeviceStatus, HardwareConfig, RgbState};
 use hid_worker::{HidCmd, HidEvent, HidWorkerHandle, PID_BLUETOOTH};
 use i18n::{tr, Lang};
 use keycodes::{

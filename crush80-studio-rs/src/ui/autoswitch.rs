@@ -1,5 +1,5 @@
 use crate::autoswitch::{save_config, SwitchRule};
-use crate::hid_win::RgbState;
+use crate::hid::RgbState;
 use crate::i18n::tr;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;

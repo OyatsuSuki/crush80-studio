@@ -1,4 +1,4 @@
-use crate::hid_win::FullSnapshot;
+use crate::hid::FullSnapshot;
 use crate::hid_worker::HidCmd;
 use crate::i18n::tr;
 use crate::storage::{resolve_profile_path, sanitize_profile_name};

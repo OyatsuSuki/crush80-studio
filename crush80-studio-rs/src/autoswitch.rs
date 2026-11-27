@@ -1,14 +1,17 @@
-use crate::hid_win::{Crush80Hid, FullSnapshot, RgbState};
+use crate::hid::{Crush80Hid, FullSnapshot, RgbState};
 use crate::storage::resolve_profile_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::CloseHandle;
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +76,7 @@ pub fn select_transition(
     }
 }
 
+#[cfg(windows)]
 pub fn get_foreground_exe() -> String {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -101,6 +105,11 @@ pub fn get_foreground_exe() -> String {
             .map(|n| n.to_string_lossy().to_lowercase())
             .unwrap_or_default()
     }
+}
+
+#[cfg(not(windows))]
+pub fn get_foreground_exe() -> String {
+    String::new()
 }
 
 pub fn load_config(path: &Path) -> AutoSwitchConfig {

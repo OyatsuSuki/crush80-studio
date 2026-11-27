@@ -9,7 +9,7 @@
 //! - End OTA:    `[0x02, 0x06, 0x00, 0x02, 0xFF, last(u16 LE), (-last & 0xFFFF)(u16 LE)]`
 //! - Final ACK:  `[0x05, 0x02, 0x03, 0x00, 0x06, 0xFF, 0x00]` followed by keyboard reboot & CRC re-query.
 
-use crate::hid_win::{Crush80Hid, WinHidHandle};
+use crate::hid::{Crush80Hid, PlatformHidHandle};
 use crate::keycodes::BoardEdition;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -330,7 +330,7 @@ fn parse_ota_response(data: &[u8]) -> Result<OtaResponse, String> {
     ))
 }
 
-fn query_ota_info(h: &WinHidHandle) -> Result<(u32, u32), String> {
+fn query_ota_info(h: &PlatformHidHandle) -> Result<(u32, u32), String> {
     let pkt = build_ota_packet(&[0x01, 0x00, 0x00])?;
     h.write_report(&pkt)?;
     let resp = h.read_report(5000)?;
