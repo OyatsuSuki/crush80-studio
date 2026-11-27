@@ -1,0 +1,4 @@
+# WOBKEY Crush 80 Pro / Lite (USB Wired 0x5055 & 2.4G Dongle 0x5088)
+# Grants local desktop session read/write access to hidraw interfaces without root.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5055", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5088", TAG+="uaccess"

@@ -4,9 +4,9 @@
 [![Latest Release](https://img.shields.io/github/v/release/OyatsuSuki/crush80-studio)](https://github.com/OyatsuSuki/crush80-studio/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](LICENSE)
 
-A lightweight, pure-Rust native Windows desktop driver & custom firmware (**Ember**) for both **WOBKEY Crush 80 Pro (RGB)** and **Crush 80 Lite / Standard (Non-RGB)** mechanical keyboards (`VID: 0x320F`, `PID: 0x5055` USB Wired / `0x5088` 2.4G Wireless / Bluetooth BLE Battery).
+A lightweight, pure-Rust native **Windows & Linux** desktop driver & custom firmware (**Ember**) for both **WOBKEY Crush 80 Pro (RGB)** and **Crush 80 Lite / Standard (Non-RGB)** mechanical keyboards (`VID: 0x320F`, `PID: 0x5055` USB Wired / `0x5088` 2.4G Wireless / Bluetooth BLE Battery).
 
-**WOBKEY Crush 80 Pro（RGB 版）& Lite / 标准版（无光版）** 通用轻量级 Windows 原生桌面驱动与 **Ember** 定制固件，单文件独立运行（~3.4 MB），自动识别 PCB 版本。
+**WOBKEY Crush 80 Pro（RGB 版）& Lite / 标准版（无光版）** 通用轻量级 **Windows & Linux** 原生桌面驱动与 **Ember** 定制固件，自动识别 PCB 版本，支持 KDE Plasma / Wayland / X11 原生托盘与应用联动。
 
 <p align="center">
   <img src="docs/screenshot-keymap.png" alt="Keymap & Tap-Hold Editor" width="100%" />
@@ -90,7 +90,21 @@ Optionally embed the Windows `.ico` resource:
 uv run --with pillow python embed_icon.py
 ```
 
-### 2. Build `Ember` Firmware (Optional)
+### 2. Build & Install on Linux (Arch / CachyOS / Ubuntu / Fedora)
+
+```bash
+cd crush80-studio-rs
+cargo build --locked --release
+cd ..
+./linux/install.sh
+```
+
+`linux/install.sh` installs:
+- Binary to `~/.local/bin/crush80-studio`
+- Icon & application menu `.desktop` entry
+- `/etc/udev/rules.d/99-crush80.rules` (`TAG+="uaccess"` for `320f:5055` & `320f:5088`, enabling rootless `/dev/hidraw*` access)
+
+### 3. Build `Ember` Firmware (Optional)
 
 Clone the upstream [wobkey-crush80-reboot-pro-firmware](https://github.com/tarzst/wobkey-crush80-reboot-pro-firmware) repository alongside `build_pro_firmware.py`, then run:
 

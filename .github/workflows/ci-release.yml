@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  build-and-test-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -54,33 +54,101 @@ jobs:
           python -m pip install --quiet pillow==11.2.1
           python embed_icon.py
           $hash = (Get-FileHash -Algorithm SHA256 Crush80_Studio.exe).Hash.ToLower()
-          "$hash  Crush80_Studio.exe" | Set-Content -Encoding ascii SHA256SUMS.txt
-          Get-Content SHA256SUMS.txt
+          "$hash  Crush80_Studio.exe" | Set-Content -Encoding ascii SHA256SUMS-windows.txt
+          Get-Content SHA256SUMS-windows.txt
 
-      - name: Upload build artifacts
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Crush80_Studio-windows-x64
           path: |
             Crush80_Studio.exe
-            SHA256SUMS.txt
+            SHA256SUMS-windows.txt
+
+  build-and-test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config
+
+      - name: Install Rust toolchain & clippy
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crush80-studio-rs/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('crush80-studio-rs/Cargo.lock') }}
+
+      - name: Run Rust unit tests
+        working-directory: crush80-studio-rs
+        run: cargo test --locked
+
+      - name: Run Clippy lints
+        working-directory: crush80-studio-rs
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build Crush 80 Studio Linux (Release)
+        working-directory: crush80-studio-rs
+        run: cargo build --locked --release
+
+      - name: Package Linux tarball & compute SHA-256
+        run: |
+          mkdir -p dist/crush80-studio-linux-x86_64
+          cp crush80-studio-rs/target/release/crush80-studio dist/crush80-studio-linux-x86_64/
+          cp linux/install.sh linux/99-crush80.rules crush80_icon.png dist/crush80-studio-linux-x86_64/
+          chmod +x dist/crush80-studio-linux-x86_64/crush80-studio dist/crush80-studio-linux-x86_64/install.sh
+          tar -C dist -czf crush80-studio-linux-x86_64.tar.gz crush80-studio-linux-x86_64
+          sha256sum crush80-studio-linux-x86_64.tar.gz > SHA256SUMS-linux.txt
+          cat SHA256SUMS-linux.txt
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Crush80_Studio-linux-x64
+          path: |
+            crush80-studio-linux-x86_64.tar.gz
+            SHA256SUMS-linux.txt
 
   release:
-    needs: build-and-test
+    needs: [build-and-test-windows, build-and-test-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download release artifacts
+      - name: Download Windows artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Crush80_Studio-windows-x64
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Crush80_Studio-linux-x64
+
+      - name: Combine SHA-256 checksums
+        run: |
+          cat SHA256SUMS-windows.txt SHA256SUMS-linux.txt > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish to GitHub Release on tag
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             Crush80_Studio.exe
+            crush80-studio-linux-x86_64.tar.gz
             SHA256SUMS.txt
           generate_release_notes: true
