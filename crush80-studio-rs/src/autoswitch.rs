@@ -45,6 +45,76 @@ pub enum SwitchTransition {
     Noop,
 }
 
+/// Normalizes a process or window-class token for cross-platform Auto-Switch matching:
+/// - Lowercases & trims whitespace
+/// - Strips optional Windows `.exe` suffix
+/// - Strips optional Linux reverse-DNS desktop prefix (e.g. `org.kde.konsole` -> `konsole`)
+pub fn normalize_process_token(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(stripped) = s.strip_suffix(".exe") {
+        s = stripped.to_string();
+    }
+    if s.contains('.') {
+        if let Some(last) = s.rsplit('.').next() {
+            if !last.is_empty() {
+                s = last.to_string();
+            }
+        }
+    }
+    s
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_hyprland_active_window(json: &str) -> String {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+        return String::new();
+    };
+    val.get("class")
+        .or_else(|| val.get("initialClass"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_sway_focused_app(json: &str) -> String {
+    fn walk(v: &serde_json::Value) -> Option<String> {
+        if v.get("focused").and_then(|b| b.as_bool()) == Some(true) {
+            if let Some(app) = v.get("app_id").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                return Some(app.to_string());
+            }
+            if let Some(cls) = v
+                .get("window_properties")
+                .and_then(|wp| wp.get("class"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(cls.to_string());
+            }
+        }
+        for key in ["nodes", "floating_nodes"] {
+            if let Some(arr) = v.get(key).and_then(|n| n.as_array()) {
+                for child in arr {
+                    if let Some(found) = walk(child) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| walk(&v))
+        .unwrap_or_default()
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_xprop_pid(output: &str) -> Option<u32> {
+    let (_, rhs) = output.split_once('=')?;
+    rhs.trim().parse::<u32>().ok()
+}
+
 /// Pure rule-matching state machine for AutoSwitch (tested independently of Win32/HID).
 pub fn select_transition(
     cfg: &AutoSwitchConfig,
@@ -54,7 +124,10 @@ pub fn select_transition(
     if !cfg.enabled || exe.is_empty() {
         return SwitchTransition::Noop;
     }
-    let exe_lower = exe.to_ascii_lowercase();
+    let exe_norm = normalize_process_token(exe);
+    if exe_norm.is_empty() {
+        return SwitchTransition::Noop;
+    }
     let matched = cfg
         .rules
         .iter()
@@ -62,8 +135,8 @@ pub fn select_transition(
             r.enabled
                 && r.exe
                     .split(',')
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .any(|t| !t.is_empty() && t == exe_lower)
+                    .map(normalize_process_token)
+                    .any(|t| !t.is_empty() && t == exe_norm)
         })
         .cloned();
 
@@ -107,9 +180,214 @@ pub fn get_foreground_exe() -> String {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux_fg {
+    use super::{parse_hyprland_active_window, parse_sway_focused_app, parse_xprop_pid};
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::{Mutex, OnceLock};
+
+    const KWIN_SCRIPT_PLUGIN: &str = "crush80_autoswitch";
+    const DBUS_SERVICE: &str = "org.crush80.Studio.ActiveWindow";
+    const DBUS_PATH: &str = "/ActiveWindow";
+
+    static KWIN_ACTIVE: OnceLock<Mutex<String>> = OnceLock::new();
+    static KWIN_STARTED: OnceLock<bool> = OnceLock::new();
+
+    fn active_store() -> &'static Mutex<String> {
+        KWIN_ACTIVE.get_or_init(|| Mutex::new(String::new()))
+    }
+
+    struct ActiveWindowReceiver;
+
+    #[zbus::interface(name = "org.crush80.Studio.ActiveWindow")]
+    impl ActiveWindowReceiver {
+        fn set(&self, app_class: String) {
+            if let Ok(mut g) = active_store().lock() {
+                *g = app_class;
+            }
+        }
+    }
+
+    fn kwin_script_path() -> PathBuf {
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        base.join("crush80-kwin-watcher.js")
+    }
+
+    fn is_kde_wayland() -> bool {
+        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        session.eq_ignore_ascii_case("wayland") && desktop.to_ascii_uppercase().contains("KDE")
+    }
+
+    /// Starts the event-driven KDE Plasma 6 KWin Scripting D-Bus bridge (once per process).
+    pub(super) fn ensure_started() {
+        if !is_kde_wayland() {
+            return;
+        }
+        KWIN_STARTED.get_or_init(|| {
+            // Spawn session D-Bus receiver thread first so KWin's initial report arrives cleanly
+            std::thread::spawn(|| {
+                let conn = zbus::blocking::connection::Builder::session()
+                    .and_then(|b| b.name(DBUS_SERVICE))
+                    .and_then(|b| b.serve_at(DBUS_PATH, ActiveWindowReceiver))
+                    .and_then(|b| b.build());
+                if let Ok(_conn) = conn {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(3600));
+                    }
+                }
+            });
+
+            // Give the D-Bus service a moment to claim its well-known name before loading KWin script
+            std::thread::sleep(std::time::Duration::from_millis(120));
+
+            let script_path = kwin_script_path();
+            let js = format!(
+                "function report(w) {{\n\
+                     if (!w) return;\n\
+                     var cls = w.resourceClass || w.resourceName || \"\";\n\
+                     callDBus(\"{svc}\", \"{path}\", \"{svc}\", \"Set\", String(cls));\n\
+                 }}\n\
+                 workspace.windowActivated.connect(report);\n\
+                 if (workspace.activeWindow) report(workspace.activeWindow);\n",
+                svc = DBUS_SERVICE,
+                path = DBUS_PATH,
+            );
+            if std::fs::write(&script_path, js).is_err() {
+                return false;
+            }
+            let path_str = script_path.to_string_lossy().to_string();
+
+            // Clean up any stale registration, load the script, and start it
+            let _ = Command::new("busctl")
+                .args([
+                    "--user",
+                    "call",
+                    "org.kde.KWin",
+                    "/Scripting",
+                    "org.kde.kwin.Scripting",
+                    "unloadScript",
+                    "s",
+                    KWIN_SCRIPT_PLUGIN,
+                ])
+                .output();
+            let loaded = Command::new("busctl")
+                .args([
+                    "--user",
+                    "call",
+                    "org.kde.KWin",
+                    "/Scripting",
+                    "org.kde.kwin.Scripting",
+                    "loadScript",
+                    "ss",
+                    &path_str,
+                    KWIN_SCRIPT_PLUGIN,
+                ])
+                .output();
+            if let Ok(out) = loaded {
+                if out.status.success() {
+                    let _ = Command::new("busctl")
+                        .args([
+                            "--user",
+                            "call",
+                            "org.kde.KWin",
+                            "/Scripting",
+                            "org.kde.kwin.Scripting",
+                            "start",
+                        ])
+                        .output();
+                    return true;
+                }
+            }
+            false
+        });
+    }
+
+    pub(super) fn shutdown() {
+        if KWIN_STARTED.get().copied().unwrap_or(false) {
+            let _ = Command::new("busctl")
+                .args([
+                    "--user",
+                    "call",
+                    "org.kde.KWin",
+                    "/Scripting",
+                    "org.kde.kwin.Scripting",
+                    "unloadScript",
+                    "s",
+                    KWIN_SCRIPT_PLUGIN,
+                ])
+                .output();
+            let _ = std::fs::remove_file(kwin_script_path());
+        }
+    }
+
+    pub(super) fn get_foreground_exe() -> String {
+        if is_kde_wayland() {
+            ensure_started();
+            if let Ok(g) = active_store().lock() {
+                if !g.is_empty() {
+                    return g.clone();
+                }
+            }
+        }
+
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+            if let Ok(out) = Command::new("hyprctl").args(["activewindow", "-j"]).output() {
+                if out.status.success() {
+                    return parse_hyprland_active_window(&String::from_utf8_lossy(&out.stdout));
+                }
+            }
+        }
+
+        if std::env::var_os("SWAYSOCK").is_some() {
+            if let Ok(out) = Command::new("swaymsg").args(["-t", "get_tree"]).output() {
+                if out.status.success() {
+                    return parse_sway_focused_app(&String::from_utf8_lossy(&out.stdout));
+                }
+            }
+        }
+
+        if std::env::var_os("DISPLAY").is_some() {
+            if let Ok(root) = Command::new("xprop")
+                .args(["-root", "_NET_ACTIVE_WINDOW"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&root.stdout);
+                if let Some(win_id) = text.split_whitespace().last().filter(|w| w.starts_with("0x"))
+                {
+                    if let Ok(pid_out) = Command::new("xprop")
+                        .args(["-id", win_id, "_NET_WM_PID"])
+                        .output()
+                    {
+                        if let Some(pid) = parse_xprop_pid(&String::from_utf8_lossy(&pid_out.stdout))
+                        {
+                            if let Ok(comm) =
+                                std::fs::read_to_string(format!("/proc/{}/comm", pid))
+                            {
+                                return comm.trim().to_ascii_lowercase();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        String::new()
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn get_foreground_exe() -> String {
-    String::new()
+    linux_fg::get_foreground_exe()
+}
+
+pub fn shutdown_foreground_watcher() {
+    #[cfg(target_os = "linux")]
+    linux_fg::shutdown();
 }
 
 pub fn load_config(path: &Path) -> AutoSwitchConfig {
@@ -125,7 +403,11 @@ pub fn load_config(path: &Path) -> AutoSwitchConfig {
             SwitchRule {
                 id: "rule-vscode".into(),
                 name: "VS Code 编程冷白".into(),
-                exe: "code.exe, cursor.exe".into(),
+                exe: if cfg!(windows) {
+                    "code.exe, cursor.exe".into()
+                } else {
+                    "code, cursor, konsole".into()
+                },
                 action: "rgb".into(),
                 rgb: RgbState {
                     brightness: 4,
@@ -297,5 +579,51 @@ mod tests {
             select_transition(&cfg, Some("r1"), "notepad.exe"),
             SwitchTransition::Revert(Some(_))
         ));
+    }
+
+    #[test]
+    fn test_normalize_process_token_matches_cross_platform_rules() {
+        assert_eq!(normalize_process_token("Code.EXE"), "code");
+        assert_eq!(normalize_process_token("  Cursor.exe "), "cursor");
+        assert_eq!(normalize_process_token("org.kde.konsole"), "konsole");
+        assert_eq!(normalize_process_token("com.visualstudio.code"), "code");
+
+        let cfg = AutoSwitchConfig {
+            enabled: true,
+            default_rgb: None,
+            rules: vec![SwitchRule {
+                id: "r-code".into(),
+                name: "Code".into(),
+                exe: "code.exe, cursor.exe".into(),
+                action: "rgb".into(),
+                rgb: RgbState::default(),
+                profile: String::new(),
+                enabled: true,
+            }],
+        };
+        assert!(matches!(
+            select_transition(&cfg, None, "com.visualstudio.code"),
+            SwitchTransition::ApplyRule(ref r) if r.id == "r-code"
+        ));
+        assert!(matches!(
+            select_transition(&cfg, None, "firefox"),
+            SwitchTransition::Noop
+        ));
+    }
+
+    #[test]
+    fn test_parse_hyprland_sway_and_xprop_outputs() {
+        assert_eq!(
+            parse_hyprland_active_window(r#"{"class":"Code","title":"main.rs"}"#),
+            "code"
+        );
+        assert_eq!(
+            parse_sway_focused_app(
+                r#"{"nodes":[{"focused":false,"nodes":[{"focused":true,"app_id":"org.kde.konsole"}]}]}"#
+            ),
+            "org.kde.konsole"
+        );
+        assert_eq!(parse_xprop_pid("_NET_WM_PID(CARDINAL) = 12345\n"), Some(12345));
+        assert_eq!(parse_xprop_pid("_NET_WM_PID:  not found.\n"), None);
     }
 }

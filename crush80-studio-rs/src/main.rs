@@ -1211,4 +1211,5 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(Crush80App::new(cc)))),
     )
+    .inspect(|_| autoswitch::shutdown_foreground_watcher())
 }
